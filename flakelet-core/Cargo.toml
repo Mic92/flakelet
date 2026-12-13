@@ -10,3 +10,4 @@ serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
 tempfile.workspace = true
+url.workspace = true
