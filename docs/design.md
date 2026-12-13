@@ -145,9 +145,9 @@ and a flakelet update cannot fight over the same files.
 flakelet does not evaluate service flakes directly. Instead it renders a
 small "driver" expression, adds that file to the nix store and evaluates it
 with nix-eval-jobs. The driver pins everything: the nixpkgs source path comes
-from the host configuration, the flake reference is fully locked including
-its narHash, and the settings are embedded as Nix values. This is what makes
-the evaluation pure. No `--impure` flag is needed anywhere.
+from the host configuration, the flake reference is fully locked, and the
+settings are embedded as Nix values. This is what makes the evaluation pure.
+No `--impure` flag is needed anywhere.
 
 ```nix
 # /nix/store/…-flakelet-driver.nix (generated per update), abridged
@@ -173,9 +173,10 @@ An update of a service walks through the following steps:
 1. Read the service definition, either from config.json for declarative
    services or from service.json for manually deployed ones. Verify that any
    store paths mentioned in the settings actually exist. Resolve the flake
-   reference to a locked URL with revision and narHash using
-   `nix flake metadata`. If the operator pinned the service with
-   `flakelet lock`, the pin wins. An `inputOverrides.nixpkgs` entry is
+   reference to a locked URL using `nix flake metadata`. It carries the
+   narHash, except for git inputs: Nix would send the hash to the remote as
+   part of the repository URL, and their revision already pins the tree. If
+   the operator pinned the service with `flakelet lock`, the pin wins. An `inputOverrides.nixpkgs` entry is
    resolved the same way and replaces the pkgs instance for that entry.
 2. Render the driver expression and add it to the store with `nix store add`,
    where it is also gc-rooted. Keeping the driver around pays off when

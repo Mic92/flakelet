@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use url::Url;
 
 /// Runs nix commands, optionally as an unprivileged user with a shared cache
 /// and fetch credentials for private flakes.
@@ -108,7 +109,7 @@ impl Nix {
         Ok(())
     }
 
-    /// Locked flake URL including narHash, suitable for a pure builtins.getFlake.
+    /// Locked flake URL, suitable for a pure builtins.getFlake.
     /// `refresh` bypasses the tarball/eval caches to see new upstream revisions.
     pub fn locked_url(&self, flake: &str, refresh: bool) -> Result<LockedFlake> {
         let mut a = args(&["flake", "metadata", "--json"]);
@@ -120,7 +121,7 @@ impl Nix {
         let meta: FlakeMetadata =
             serde_json::from_str(&out).map_err(Error::json("parse flake metadata"))?;
         Ok(LockedFlake {
-            url: with_nar_hash(&meta.url, &meta.locked.nar_hash),
+            url: with_nar_hash(meta.url, &meta.locked),
             rev: meta.locked.rev.unwrap_or(meta.locked.nar_hash),
         })
     }
@@ -241,13 +242,15 @@ impl Nix {
     }
 }
 
-fn with_nar_hash(url: &str, nar_hash: &str) -> String {
-    if url.contains("narHash=") {
-        return url.into();
+fn with_nar_hash(mut url: Url, locked: &LockedNode) -> String {
+    // Nix passes the narHash of a git URL on to the remote; the revision
+    // already pins the tree.
+    let pinned_by_rev = locked.kind == "git" && locked.rev.is_some();
+    if !pinned_by_rev && !url.query_pairs().any(|(key, _)| key == "narHash") {
+        url.query_pairs_mut()
+            .append_pair("narHash", &locked.nar_hash);
     }
-    let sep = if url.contains('?') { '&' } else { '?' };
-    let nar_hash = nar_hash.replace('+', "%2B").replace('=', "%3D");
-    format!("{url}{sep}narHash={nar_hash}")
+    url.into()
 }
 
 /// Credential paths end up in NIX_CONFIG lines and the GIT_SSH_COMMAND shell
@@ -325,12 +328,14 @@ pub struct EvalJob {
 
 #[derive(Deserialize)]
 struct FlakeMetadata {
-    url: String,
+    url: Url,
     locked: LockedNode,
 }
 
 #[derive(Deserialize)]
 struct LockedNode {
+    #[serde(rename = "type")]
+    kind: String,
     #[serde(rename = "narHash")]
     nar_hash: String,
     rev: Option<String>,
@@ -364,19 +369,39 @@ mod tests {
         }
     }
 
+    fn with_hash(url: &str, kind: &str, rev: Option<&str>, nar_hash: &str) -> String {
+        let locked = LockedNode {
+            kind: kind.into(),
+            nar_hash: nar_hash.into(),
+            rev: rev.map(Into::into),
+        };
+        with_nar_hash(Url::parse(url).unwrap(), &locked)
+    }
+
     #[test]
     fn nar_hash_is_not_appended_twice() {
+        let github = |url, nar_hash| with_hash(url, "github", Some("rev"), nar_hash);
         assert_eq!(
-            with_nar_hash("github:a/b/rev", "sha256-x+y="),
-            "github:a/b/rev?narHash=sha256-x%2By%3D"
+            github("github:a/b/rev", "sha256-x+y/z="),
+            "github:a/b/rev?narHash=sha256-x%2By%2Fz%3D"
         );
         assert_eq!(
-            with_nar_hash("github:a/b/rev?dir=sub", "sha256-x"),
+            github("github:a/b/rev?dir=sub", "sha256-x"),
             "github:a/b/rev?dir=sub&narHash=sha256-x"
         );
         assert_eq!(
-            with_nar_hash("github:a/b/rev?narHash=sha256-x", "sha256-x"),
+            github("github:a/b/rev?narHash=sha256-x", "sha256-x"),
             "github:a/b/rev?narHash=sha256-x"
+        );
+    }
+
+    #[test]
+    fn git_urls_are_pinned_by_rev_only() {
+        let url = "git+https://knot.example/me/svc?ref=refs/heads/main&rev=abc";
+        assert_eq!(with_hash(url, "git", Some("abc"), "sha256-x"), url);
+        assert_eq!(
+            with_hash("git+file:///srv/svc", "git", None, "sha256-x"),
+            "git+file:///srv/svc?narHash=sha256-x"
         );
     }
 }
